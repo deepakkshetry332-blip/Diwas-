@@ -1,0 +1,144 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>ProAttend Pro | Attendance System</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <style>
+        .bunk-warning { background-color: #fee2e2; border: 1px solid #ef4444; color: #b91c1c; }
+        .success-bg { background-color: #dcfce7; border: 1px solid #22c55e; color: #15803d; }
+    </style>
+</head>
+<body class="bg-gray-100 min-h-screen flex flex-col items-center p-6">
+
+    <div class="max-w-md w-full bg-white rounded-xl shadow-lg p-8">
+        <h1 class="text-2xl font-bold text-gray-800 mb-2">College Attendance Pro</h1>
+        <p class="text-sm text-gray-500 mb-6">Secure Geofenced Check-in</p>
+
+        <div id="statsCard" class="p-4 rounded-lg mb-6 bunk-warning">
+            <h2 class="font-semibold">Current Attendance: <span id="percent">72</span>%</h2>
+            <p id="alertMsg" class="text-xs mt-1">⚠️ Warning: You are below the 75% threshold!</p>
+        </div>
+
+        <div class="border-t border-b py-4 mb-6">
+            <p class="text-xs uppercase tracking-wider text-gray-400 font-bold">Active Session</p>
+            <h3 class="text-xl font-semibold text-blue-600" id="subjectName">Loading Session...</h3>
+            <p class="text-sm text-gray-600">Radius: <span id="setRadius">50</span> meters</p>
+        </div>
+
+        <button id="markBtn" onclick="processAttendance()" class="w-full bg-blue-600 hover:bg-blue-700 text-white font-bold py-3 rounded-lg transition duration-200">
+            Mark Attendance
+        </button>
+
+        <p id="status" class="mt-4 text-sm text-center font-medium text-gray-700"></p>
+    </div>
+
+    <script type="module">
+        import { initializeApp } from "https://www.gstatic.com/firebasejs/10.7.1/firebase-app.js";
+        import { getFirestore, collection, addDoc, query, where, getDocs } from "https://www.gstatic.com/firebasejs/10.7.1/firebase-firestore.js";
+
+        // Your Provided Config
+        const firebaseConfig = {
+            apiKey: "AIzaSyCLEcbCVwXbx_ei43FnZ67yKJOHO_IYpC4",
+            authDomain: "proattend-87ff1.firebaseapp.com",
+            projectId: "proattend-87ff1",
+            storageBucket: "proattend-87ff1.firebasestorage.app",
+            messagingSenderId: "886513362569",
+            appId: "1:886513362569:web:11822d359d1863c33d8858",
+            measurementId: "G-CVPRJW2BVC"
+        };
+
+        const app = initializeApp(firebaseConfig);
+        const db = getFirestore(app);
+
+        // --- Mock Session Data (Admin would normally set this) ---
+        const activeSession = {
+            id: "LEC_101",
+            subject: "Machine Learning (CSE-302)",
+            lat: 22.5726, // Replace with your classroom Latitude
+            lng: 88.3639, // Replace with your classroom Longitude
+            radius: 100    // Distance in meters
+        };
+
+        document.getElementById('subjectName').innerText = activeSession.subject;
+        document.getElementById('setRadius').innerText = activeSession.radius;
+
+        // --- Logic: Haversine Distance Calculation ---
+        function calculateDistance(lat1, lon1, lat2, lon2) {
+            const R = 6371000; // Radius of Earth in meters
+            const dLat = (lat2 - lat1) * Math.PI / 180;
+            const dLon = (lon2 - lon1) * Math.PI / 180;
+            const a = Math.sin(dLat/2) * Math.sin(dLat/2) +
+                      Math.cos(lat1 * Math.PI / 180) * Math.cos(lat2 * Math.PI / 180) *
+                      Math.sin(dLon/2) * Math.sin(dLon/2);
+            const c = 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1-a));
+            return R * c;
+        }
+
+        // --- Main Attendance Function ---
+        window.processAttendance = async () => {
+            const statusEl = document.getElementById('status');
+            const btn = document.getElementById('markBtn');
+            statusEl.innerText = "Locating device...";
+            btn.disabled = true;
+
+            // 1. Device Fingerprint (Anti-Proxy)
+            const fingerprint = `${navigator.userAgent}-${screen.width}x${screen.height}`;
+
+            if (!navigator.geolocation) {
+                statusEl.innerText = "Error: Geolocation not supported.";
+                return;
+            }
+
+            navigator.geolocation.getCurrentPosition(async (position) => {
+                const { latitude, longitude } = position.coords;
+                const distance = calculateDistance(latitude, longitude, activeSession.lat, activeSession.lng);
+
+                // 2. Geofence Validation
+                if (distance > activeSession.radius) {
+                    statusEl.innerHTML = `❌ Access Denied.<br>You are ${Math.round(distance)}m away from class.`;
+                    btn.disabled = false;
+                    return;
+                }
+
+                // 3. Duplicate Device Check (Anti-Proxy Database Check)
+                statusEl.innerText = "Verifying device integrity...";
+                const q = query(
+                    collection(db, "attendance"),
+                    where("sessionId", "==", activeSession.id),
+                    where("deviceId", "==", fingerprint)
+                );
+
+                const snapshot = await getDocs(q);
+                if (!snapshot.empty) {
+                    statusEl.innerText = "❌ Proxy Detected: This device has already marked attendance.";
+                    btn.disabled = false;
+                    return;
+                }
+
+                // 4. Success - Record Attendance
+                try {
+                    await addDoc(collection(db, "attendance"), {
+                        sessionId: activeSession.id,
+                        deviceId: fingerprint,
+                        timestamp: new Date(),
+                        location: { lat: latitude, lng: longitude }
+                    });
+                    
+                    statusEl.innerText = "✅ Attendance Recorded Successfully!";
+                    document.getElementById('statsCard').className = "p-4 rounded-lg mb-6 success-bg";
+                    document.getElementById('alertMsg').innerText = "Status: Attendance Marked.";
+                } catch (e) {
+                    statusEl.innerText = "Database Error: " + e.message;
+                    btn.disabled = false;
+                }
+
+            }, (err) => {
+                statusEl.innerText = "Error: Please enable location permissions.";
+                btn.disabled = false;
+            }, { enableHighAccuracy: true });
+        };
+    </script>
+</body>
+</html>
